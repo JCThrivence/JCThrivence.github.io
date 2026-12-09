@@ -1,114 +1,516 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>GitHub Pages Test</title>
-  <style>
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-      color: #f1f5f9;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-    }
-
-    .card {
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 16px;
-      padding: 48px;
-      max-width: 480px;
-      text-align: center;
-      backdrop-filter: blur(10px);
-    }
-
-    h1 {
-      font-size: 1.75rem;
-      margin-bottom: 12px;
-    }
-
-    p {
-      color: #94a3b8;
-      margin-bottom: 24px;
-      line-height: 1.5;
-    }
-
-    .status {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      background: rgba(34, 197, 94, 0.15);
-      color: #4ade80;
-      padding: 8px 16px;
-      border-radius: 999px;
-      font-size: 0.9rem;
-      font-weight: 500;
-    }
-
-    .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #4ade80;
-      animation: pulse 2s infinite;
-    }
-
-    @keyframes pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.4; }
-    }
-
-    .timestamp {
-      margin-top: 24px;
-      font-size: 0.8rem;
-      color: #64748b;
-    }
-
-    button {
-      margin-top: 20px;
-      background: #3b82f6;
-      color: white;
-      border: none;
-      padding: 10px 20px;
-      border-radius: 8px;
-      font-size: 0.9rem;
-      cursor: pointer;
-      transition: background 0.2s;
-    }
-
-    button:hover {
-      background: #2563eb;
-    }
-  </style>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Thrivence · Project Pricing</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Merriweather:wght@400;700;900&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="card">
-    <h1>🚀 It's live!</h1>
-    <p>If you're seeing this, your GitHub Pages deployment is working correctly.</p>
-    <div class="status">
-      <span class="dot"></span>
-      Site is up
+
+  <!-- ============ SIGN IN ============ -->
+  <div id="unlockOverlay" class="unlock-overlay">
+    <div class="unlock-card">
+      <div class="brand-lockup">
+        <img class="logo-mark" src="thrivence-mark.png" alt="" aria-hidden="true">
+        <div class="brand-words">
+          <span class="brand-name">THRIVENCE</span>
+          <span class="brand-sub">CONSULTING</span>
+        </div>
+      </div>
+      <div class="eyebrow dark">PROJECT PRICING</div>
+      <h1>Signing you in…</h1>
+      <p>You should be redirected to Microsoft sign-in automatically. If not:</p>
+      <a class="btn primary unlock-btn" id="unlockBtn" href="/login">Sign in with Microsoft</a>
+      <div id="unlockMessage" class="unlock-message"></div>
+      <small>Data is stored in Thrivence's Supabase project, not in this page or this browser.</small>
     </div>
-    <div class="timestamp" id="timestamp"></div>
-    <br>
-    <button onclick="document.getElementById('click-count').textContent = Number(document.getElementById('click-count').textContent) + 1">
-      Clicked <span id="click-count">0</span> times
-    </button>
   </div>
 
-  <script>
-    document.getElementById('timestamp').textContent =
-      'Page loaded at ' + new Date().toLocaleString();
+  <!-- ============ APP SHELL ============ -->
+  <div class="app-shell" id="appShell" hidden>
+
+    <aside class="sidebar no-print">
+      <div class="brand-lockup sidebar-brand">
+        <img class="logo-mark" src="thrivence-mark.png" alt="" aria-hidden="true">
+        <div class="brand-words">
+          <span class="brand-name">THRIVENCE</span>
+          <span class="brand-sub">CONSULTING</span>
+        </div>
+      </div>
+
+      <nav class="side-nav" id="sideNav">
+        <button class="nav-item active" data-view="overview"><span class="nav-ico">◈</span>Overview</button>
+        <button class="nav-item" data-view="setup"><span class="nav-ico">✎</span>Project Setup</button>
+        <button class="nav-item" data-view="team"><span class="nav-ico">👥</span>Team</button>
+        <button class="nav-item" data-view="allocations"><span class="nav-ico">▤</span>Allocations</button>
+        <button class="nav-item" data-view="financials"><span class="nav-ico">Σ</span>Financials</button>
+        <button class="nav-item" data-view="scenarios"><span class="nav-ico">⑂</span>Scenarios</button>
+        <button class="nav-item" data-view="admin" id="navAdminBtn" hidden><span class="nav-ico">⚙</span>Admin</button>
+      </nav>
+
+      <div class="side-foot">
+        <div class="side-user" id="sideUserEmail"></div>
+        <button class="btn ghost small" id="signOutBtn">Sign out</button>
+      </div>
+    </aside>
+
+    <div class="main-col">
+
+      <!-- Frozen header -->
+      <header class="topbar no-print">
+        <div class="topbar-context">
+          <div class="context-line">
+            <span class="context-project" id="ctxProjectName">Untitled Project</span>
+            <span class="context-sep" id="ctxClientSep" hidden>·</span>
+            <span class="context-client" id="ctxClientName"></span>
+            <span class="type-chip" id="ctxTypeChip" hidden></span>
+          </div>
+          <div class="context-line sub">
+            <button class="scenario-pill" id="scenarioSwitcherBtn" title="Switch scenario">
+              <span class="pill-star" id="scenarioStar" hidden>★</span>
+              <span id="ctxScenarioName">Base Scenario</span>
+              <span class="pill-caret">▾</span>
+            </button>
+            <span class="status-dot" id="saveStatus">New project</span>
+          </div>
+        </div>
+
+        <div class="topbar-kpis" id="topbarKpis"></div>
+
+        <div class="toolbar">
+          <button class="btn secondary" id="newProjectBtn">New</button>
+          <button class="btn secondary" id="loadProjectBtn">Open</button>
+          <button class="btn secondary" id="printBtn">Export PDF</button>
+          <button class="btn primary" id="saveProjectBtn">Save</button>
+        </div>
+      </header>
+
+      <main class="content" id="contentRoot">
+
+        <!-- ======== VIEW: OVERVIEW ======== -->
+        <section class="view" data-view="overview">
+          <div class="view-heading">
+            <h2>Overview</h2>
+            <p>Engagement economics for the active scenario, at a glance.</p>
+          </div>
+          <div id="costRateWarning" class="cost-warning" hidden></div>
+          <div class="metrics-grid" id="projectMetrics"></div>
+
+          <div class="overview-grid">
+            <div class="card chart-card"><h3>Revenue Mix — FTE vs 1099</h3><div id="chartRevenueMix"></div></div>
+            <div class="card chart-card"><h3>Cost Mix — FTE vs 1099</h3><div id="chartCostMix"></div></div>
+            <div class="card target-card" id="targetsCard"></div>
+            <div class="card risk-card" id="riskCard"></div>
+          </div>
+
+          <div class="card chart-card wide"><h3>Revenue, Cost &amp; Gross Margin by Phase</h3><div id="chartPhaseBars"></div></div>
+
+          <div class="card">
+            <h3>Workforce Economics</h3>
+            <div class="table-wrap">
+              <table class="summary-table" id="typeSplitTable">
+                <thead><tr><th>Workforce</th><th>People</th><th>Hours</th><th>Revenue</th><th>Cost</th><th title="Revenue minus labor cost">Gross Margin $</th><th title="Revenue minus labor cost">Gross Margin %</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ======== VIEW: SETUP ======== -->
+        <section class="view" data-view="setup" hidden>
+          <div class="view-heading">
+            <h2>Project Setup</h2>
+            <p>Define the engagement, commercial model, and targets.</p>
+          </div>
+
+          <div class="card">
+            <h3>Project Details</h3>
+            <div class="project-grid">
+              <label>
+                <span>Project Name</span>
+                <input id="projectName" type="text" placeholder="e.g., SharePoint Governance Implementation" />
+              </label>
+              <label class="combo-wrap">
+                <span>Client</span>
+                <input id="clientCombo" type="text" placeholder="Search clients or add new…" autocomplete="off" />
+                <div class="combo-list" id="clientComboList" hidden></div>
+              </label>
+              <label>
+                <span>Project Type</span>
+                <select id="projectType">
+                  <option value="time_materials">Time &amp; Materials</option>
+                  <option value="fixed_fee">Fixed Fee</option>
+                  <option value="milestone">Milestone-Based</option>
+                </select>
+              </label>
+              <label id="fixedFeeWrap" hidden>
+                <span>Contract Price — this scenario</span>
+                <div class="rate-entry"><span>$</span><input id="fixedFeePrice" type="number" min="0" step="1000" placeholder="Bottom-up build" /></div>
+              </label>
+            </div>
+            <label class="notes-label description-field">
+              <span>Project Description</span>
+              <textarea id="projectDescription" rows="2" placeholder="A short description of the engagement…"></textarea>
+            </label>
+          </div>
+
+          <div class="card">
+            <h3>Ownership &amp; Approval</h3>
+            <p class="card-sub">The creator tags a Managing Director and PM for approval. Creator and last editor are captured automatically.</p>
+            <div class="project-grid">
+              <div class="readonly-field">
+                <span>Created By</span>
+                <div class="readonly-value" id="createdByReadout">—</div>
+              </div>
+              <div class="readonly-field">
+                <span>Last Edited By</span>
+                <div class="readonly-value" id="lastEditedByReadout">—</div>
+              </div>
+              <label>
+                <span>Managing Director</span>
+                <select id="mdResource"><option value="">— Select MD —</option></select>
+              </label>
+              <label>
+                <span>Project Manager</span>
+                <select id="pmResource"><option value="">— Select PM —</option></select>
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Additional Fee Add-Ons <small class="soft">Travel, discounts, markups, etc.</small></h3>
+            <p class="card-sub">Captured for this scenario. Pass-Through bills at cost, no buffer (e.g. travel) — add as many as you need. Discount and Markup each apply a dollar amount or a percentage of the project total so far (bottom-up/contract price plus every earlier Discount or Markup line, never Pass-Through cost) — enter either the $ or the % field and the other updates to match. Add as many Discount and Markup lines as you need; each applies on top of the running total left by the ones before it.</p>
+            <div class="table-wrap">
+              <table class="setup-table fee-addon-table">
+                <thead><tr><th>Item</th><th>Type</th><th>Amount ($)</th><th>Amount (%)</th><th>Client Price</th><th title="Change to Project Margin from this line. Pass-Through bills at cost, so it is always $0.">Price Adjustment</th><th class="no-print"></th></tr></thead>
+                <tbody id="feeAddonBody"></tbody>
+              </table>
+            </div>
+            <div id="feeAddonEmpty" class="empty-state" hidden>No fee add-ons yet. Add travel, a discount, a markup, or another pass-through item.</div>
+            <button class="btn secondary small" id="addFeeAddonBtn" style="margin-top:12px">+ Add Fee Line</button>
+          </div>
+
+          <div class="card">
+            <h3>Targets <small class="soft">Optional — set one, both, or neither</small></h3>
+            <div class="project-grid">
+              <label>
+                <span>Target Revenue</span>
+                <div class="rate-entry"><span>$</span><input id="targetRevenue" type="number" min="0" step="1000" placeholder="No target" /></div>
+              </label>
+              <label>
+                <span>Target Margin %</span>
+                <input id="targetMargin" type="number" min="0" max="100" step="0.1" placeholder="No target" />
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Complexity &amp; Risk Intake <small class="soft">1 = low complexity · 5 = high complexity</small></h3>
+            <p class="card-sub">Filled out by the project planner. The composite score drives the risk band shown on the Overview and in the export.</p>
+            <div class="intake-grid" id="intakeGrid"></div>
+            <div class="intake-foot">
+              <div class="risk-readout" id="intakeReadout"></div>
+              <label class="notes-label">
+                <span>Assessment Notes</span>
+                <textarea id="assessmentNotes" rows="2" placeholder="Context on the ratings above…"></textarea>
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Notes</h3>
+            <div class="notes-two-col">
+              <label class="notes-label">
+                <span>Project Notes</span>
+                <textarea id="projectNotes" rows="4" placeholder="Notes that apply to the whole engagement…"></textarea>
+              </label>
+              <label class="notes-label">
+                <span>Scenario Notes — <em id="scenarioNotesName">Base Scenario</em></span>
+                <textarea id="scenarioNotes" rows="4" placeholder="What makes this scenario different…"></textarea>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- ======== VIEW: TEAM ======== -->
+        <section class="view" data-view="team" hidden>
+          <div class="view-heading">
+            <h2>Team</h2>
+            <p>Build the team for <strong class="scenario-inline" id="teamScenarioName">this scenario</strong>. Every resource added here appears in every phase.</p>
+            <button class="btn primary" id="addProjectResourceBtn">+ Add Resource</button>
+          </div>
+          <div class="card">
+            <div class="table-wrap">
+              <table class="setup-table team-table">
+                <thead>
+                  <tr>
+                    <th>Resource</th>
+                    <th>Type</th>
+                    <th>Title</th>
+                    <th>Rate Range</th>
+                    <th>Default Bill Rate</th>
+                    <th>Cost Rate</th>
+                    <th>Margin @ Default</th>
+                    <th class="no-print"></th>
+                  </tr>
+                </thead>
+                <tbody id="projectResourceBody"></tbody>
+              </table>
+            </div>
+            <div id="projectResourceEmpty" class="empty-state" hidden>No team members yet. Add a resource to begin staffing this scenario.</div>
+          </div>
+        </section>
+
+        <!-- ======== VIEW: ALLOCATIONS ======== -->
+        <section class="view" data-view="allocations" hidden>
+          <div class="view-heading">
+            <h2>Phases &amp; Allocations</h2>
+            <p>Define the timeline, then allocate hours per resource per phase.</p>
+            <button class="btn primary" id="addPhaseBtn">+ Add Phase</button>
+          </div>
+
+          <div class="card">
+            <h3>Phase Timeline</h3>
+            <div class="table-wrap">
+              <table class="setup-table phase-definition-table">
+                <thead><tr><th>Phase</th><th>Start Date</th><th>End Date</th><th>Planning Weeks</th><th class="no-print"></th></tr></thead>
+                <tbody id="phaseDefinitionBody"></tbody>
+              </table>
+            </div>
+            <div id="phaseDefinitionEmpty" class="empty-state" hidden>No phases yet. Add your first project phase.</div>
+          </div>
+
+          <div id="phasesContainer" class="phase-stack"></div>
+        </section>
+
+        <!-- ======== VIEW: FINANCIALS ======== -->
+        <section class="view" data-view="financials" hidden>
+          <div class="view-heading">
+            <h2>Financials</h2>
+            <p>Phase and resource economics for the active scenario.</p>
+          </div>
+
+          <div class="card">
+            <h3>Phase Financials</h3>
+            <div class="table-wrap">
+              <table class="summary-table">
+                <thead><tr><th>Phase</th><th>Weeks</th><th>Hours</th><th>Revenue</th><th>Cost</th><th title="Revenue minus labor cost">Gross Margin $</th><th title="Revenue minus labor cost">Gross Margin %</th></tr></thead>
+                <tbody id="phaseSummaryBody"></tbody>
+                <tfoot id="phaseSummaryFoot"></tfoot>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Resource Financials</h3>
+            <div class="table-wrap">
+              <table class="summary-table">
+                <thead><tr><th>Resource</th><th>Type</th><th>Title</th><th>Hours</th><th>Revenue</th><th>Cost</th><th title="Revenue minus labor cost">Gross Margin $</th><th title="Revenue minus labor cost">Gross Margin %</th></tr></thead>
+                <tbody id="resourceSummaryBody"></tbody>
+                <tfoot id="resourceSummaryFoot"></tfoot>
+              </table>
+            </div>
+          </div>
+
+          <div class="card chart-card wide"><h3>Hours by Title</h3><div id="chartHoursByRole"></div></div>
+        </section>
+
+        <!-- ======== VIEW: SCENARIOS ======== -->
+        <section class="view" data-view="scenarios" hidden>
+          <div class="view-heading">
+            <h2>Scenarios</h2>
+            <p>Model alternative staffing mixes for the same engagement, then set the one you'd recommend.</p>
+            <div class="heading-actions">
+              <button class="btn secondary" id="newScenarioBtn">+ Blank Scenario</button>
+              <button class="btn primary" id="cloneScenarioBtn">⧉ Clone Current</button>
+            </div>
+          </div>
+
+          <div id="scenarioListWrap" class="scenario-list"></div>
+
+          <div class="card" id="compareCard">
+            <h3>Compare Scenarios</h3>
+            <p class="card-sub" id="compareHint">Comparison uses each scenario's last saved state. Save the active scenario to refresh its numbers.</p>
+            <div class="table-wrap">
+              <table class="summary-table compare-table" id="compareTable"><thead></thead><tbody></tbody></table>
+            </div>
+            <div id="chartCompareBars" class="compare-chart"></div>
+          </div>
+        </section>
+
+        <!-- ======== VIEW: ADMIN ======== -->
+        <section class="view" data-view="admin" hidden>
+          <div class="view-heading">
+            <h2>Admin</h2>
+            <p>Manage team members, rate bands, and who can see this tab.</p>
+          </div>
+
+          <div class="card">
+            <div class="section-heading-inline">
+              <h3>Team Members</h3>
+              <button class="btn primary small" id="addTeamMemberBtn">+ Add Team Member</button>
+            </div>
+            <p class="card-sub">Removing a team member here deactivates them — they drop off the Team picker for new scenarios, without deleting their existing data.</p>
+            <div class="table-wrap">
+              <table class="setup-table admin-table">
+                <thead><tr><th>Name</th><th>Type</th><th>Title</th><th>Cost Rate</th><th>Status</th><th>MD</th><th>PM</th><th class="no-print"></th></tr></thead>
+                <tbody id="adminResourceBody"></tbody>
+              </table>
+            </div>
+            <div id="adminResourceEmpty" class="empty-state" hidden>No team members yet. Add the first one above.</div>
+          </div>
+
+          <div class="card">
+            <div class="section-heading-inline">
+              <h3>Tiers &amp; Rate Bands</h3>
+              <button class="btn primary small" id="addRoleBtn">+ Add Tier</button>
+            </div>
+            <p class="card-sub">Cost rate and standard bill-rate range for each tier. Individual pay is never stored — only the tier's blended cost rate feeds margin calculations. Used across every project's rate sliders and validation.</p>
+            <div class="table-wrap">
+              <table class="setup-table admin-table">
+                <thead><tr><th>Tier</th><th>Cost Rate</th><th>Min Bill Rate</th><th>Target Bill Rate</th><th>Max Bill Rate</th><th>Sort Order</th><th class="no-print"></th></tr></thead>
+                <tbody id="adminRoleBody"></tbody>
+              </table>
+            </div>
+            <div id="adminRoleEmpty" class="empty-state" hidden>No tiers yet. Add the first one above.</div>
+          </div>
+
+          <div class="card">
+            <h3>Admin Access</h3>
+            <p class="card-sub">Anyone in the organization can sign in and use the pricing tool. Only the emails listed here can see and use this Admin tab.</p>
+            <div class="table-wrap">
+              <table class="setup-table admin-table">
+                <thead><tr><th>Email</th><th>Added</th><th class="no-print"></th></tr></thead>
+                <tbody id="adminAdminsBody"></tbody>
+              </table>
+            </div>
+            <div class="admin-add-row">
+              <input id="newAdminEmail" type="email" placeholder="name@company.com" autocomplete="off" />
+              <button class="btn secondary small" id="addAdminBtn">+ Add Admin</button>
+            </div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <!-- ============ MODALS / SHARED ============ -->
+  <div id="projectPickerOverlay" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="section-heading">
+        <div>
+          <div class="eyebrow dark">OPEN PROJECT</div>
+          <h2>Your Projects</h2>
+        </div>
+        <button class="icon-btn" id="pickerCancelBtn" title="Close">×</button>
+      </div>
+      <input id="projectSearch" type="text" placeholder="Search by project or client…" autocomplete="off" />
+      <div id="projectPickerList" class="project-picker-list"></div>
+      <div id="pickerMessage" class="unlock-message"></div>
+      <div class="modal-actions">
+        <button class="btn secondary" id="pickerNewProjectBtn">+ New Project</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="tooltip" class="viz-tooltip" hidden></div>
+
+  <template id="phaseAllocationTemplate">
+    <article class="phase-card">
+      <div class="phase-allocation-header">
+        <div>
+          <h3 class="allocation-phase-name"></h3>
+          <div class="allocation-phase-dates"></div>
+        </div>
+        <div class="phase-week-display compact">
+          <span>Planning Weeks</span>
+          <strong class="phase-weeks">0.00</strong>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="resource-table">
+          <thead>
+            <tr>
+              <th>Resource</th>
+              <th>Title</th>
+              <th>Rate Range</th>
+              <th>Hours / Week</th>
+              <th>Vacation Days</th>
+              <th>Billing Rate</th>
+              <th>Total Hours</th>
+              <th>Revenue</th>
+              <th>Margin %</th>
+            </tr>
+          </thead>
+          <tbody class="resource-body"></tbody>
+        </table>
+      </div>
+      <div class="phase-footer">
+        <span class="phase-warning"></span>
+        <strong class="phase-total"></strong>
+      </div>
+    </article>
+  </template>
+
+  <template id="resourceAllocationTemplate">
+    <tr class="resource-row">
+      <td><button class="resource-name link-btn" type="button"></button></td>
+      <td><span class="role-name"></span></td>
+      <td>
+        <div class="rate-slider-wrap">
+          <div class="rate-slider-labels"><span class="rate-min"></span><span class="rate-max"></span></div>
+          <input class="rate-slider" type="range" step="1" />
+          <div class="slider-status"></div>
+        </div>
+      </td>
+      <td><input class="hours-week" type="number" min="0" step="0.5" value="0" /></td>
+      <td><input class="vacation-days" type="number" min="0" step="0.5" value="0" title="Vacation days taken by this resource during this phase" /></td>
+      <td>
+        <div class="rate-entry"><span>$</span><input class="billing-rate" type="number" min="0" step="1" /></div>
+        <div class="rate-message"></div>
+      </td>
+      <td class="row-hours">0</td>
+      <td class="row-revenue">$0</td>
+      <td><span class="margin-pill pending">—</span></td>
+    </tr>
+  </template>
+
+  <template id="feeAddonRowTemplate">
+    <tr class="fee-addon-row">
+      <td><input class="fa-name" type="text" placeholder="e.g., Travel, Loyalty Discount" /></td>
+      <td>
+        <select class="fa-type">
+          <option value="pass_through">Pass-Through</option>
+          <option value="discount">Discount</option>
+          <option value="markup">Markup</option>
+        </select>
+      </td>
+      <td><div class="rate-entry"><span>$</span><input class="fa-cost" type="number" min="0" step="1" value="0" /></div></td>
+      <td><input class="fa-margin" type="number" min="0" step="0.1" value="0" /></td>
+      <td class="fa-revenue">$0</td>
+      <td class="fa-margin-dollar">$0</td>
+      <td class="no-print"><button class="icon-btn fa-remove" title="Remove fee line">×</button></td>
+    </tr>
+  </template>
+
+  <script id="defaultPricingConfig" type="application/json">
+  {
+    "roles": [],
+    "resources": [],
+    "marginTargets": { "minimum": 40, "target": 50, "excellent": 55 },
+    "security": { "mode": "supabase", "costRatesEmbedded": false }
+  }
   </script>
+
+  <section id="reportView" class="report-view" aria-hidden="true"></section>
+
+  <script src="config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="app.js"></script>
 </body>
 </html>
