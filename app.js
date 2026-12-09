@@ -90,5 +90,50 @@
   $('#loadProjectBtn').addEventListener('click',()=>els.projectFile.click());$('#printBtn').addEventListener('click',exportReport);
   els.projectFile.addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{project=normalizeProject(await readJsonFile(file));changed();render();}catch(err){alert(`Could not open project file: ${err.message}`);}finally{e.target.value='';}});
   els.unlockBtn.addEventListener('click',unlock);els.unlockPassword.addEventListener('keydown',e=>{if(e.key==='Enter')unlock();});
+
+  // ---- Fabric SQL database (via Fabric API for GraphQL) -------------------
+  // Active only when fabric/fabric-data.js is loaded and the page has the
+  // #saveFabricBtn / #openFabricBtn buttons. Only planning data plus total
+  // hours and revenue are sent; cost rates and margins never leave the browser.
+  let fabricProjectId = '';
+  els.projectFile.addEventListener('change',()=>{fabricProjectId='';});
+  async function saveToFabric(){
+    const btn=$('#saveFabricBtn');
+    if(!project)return;
+    btn.disabled=true;els.saveStatus.textContent='Saving to Fabric…';
+    try{
+      const t=projectCalc();
+      const saved=await window.FabricData.saveProject(project,{projectId:fabricProjectId,totals:{hours:t.hours,revenue:t.revenue}});
+      fabricProjectId=saved?.ProjectId||fabricProjectId;
+      els.saveStatus.textContent=`Saved to Fabric ${new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}`;
+    }catch(err){console.error(err);els.saveStatus.textContent='Fabric save failed';alert(`Could not save to Fabric: ${err.message}`);}
+    finally{btn.disabled=false;}
+  }
+  async function openFromFabric(){
+    if(!project)return;
+    let list;
+    try{els.saveStatus.textContent='Loading projects…';list=await window.FabricData.listProjects();}
+    catch(err){console.error(err);els.saveStatus.textContent='';alert(`Could not load projects from Fabric: ${err.message}`);return;}
+    els.saveStatus.textContent='';
+    if(!list.length){alert('No projects have been saved to Fabric yet.');return;}
+    const overlay=document.createElement('div');overlay.className='modal-backdrop';
+    overlay.innerHTML=`<div class="modal-card"><div class="section-heading"><div><h2>Open Project from Fabric</h2><p>Select a saved project.</p></div></div><label><span>Project</span><select id="fabricProjectPicker">${list.map(p=>`<option value="${escapeAttr(p.ProjectId)}">${escapeHtml(p.Client||'No client')} — ${escapeHtml(p.Name||'Untitled')} (${escapeHtml(p.UpdatedBy||'')}, ${escapeHtml(p.UpdatedAt?new Date(p.UpdatedAt).toLocaleDateString('en-US'):'')})</option>`).join('')}</select></label><div class="modal-actions"><button class="btn secondary" id="cancelFabricOpen">Cancel</button><button class="btn primary" id="confirmFabricOpen">Open</button></div></div>`;
+    document.body.appendChild(overlay);
+    $('#cancelFabricOpen',overlay).addEventListener('click',()=>overlay.remove());
+    $('#confirmFabricOpen',overlay).addEventListener('click',async()=>{
+      const id=$('#fabricProjectPicker',overlay).value;
+      try{
+        const row=await window.FabricData.getProject(id);
+        if(!row)throw new Error('That project no longer exists.');
+        project=normalizeProject(row.project);fabricProjectId=row.ProjectId;
+        overlay.remove();render();els.saveStatus.textContent='Opened from Fabric';
+      }catch(err){console.error(err);alert(`Could not open project: ${err.message}`);}
+    });
+  }
+  if(window.FabricData){
+    $('#saveFabricBtn')?.addEventListener('click',saveToFabric);
+    $('#openFabricBtn')?.addEventListener('click',openFromFabric);
+  }
+
   els.unlockPassword.focus();
 })();
