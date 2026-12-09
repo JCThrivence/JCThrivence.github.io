@@ -34,8 +34,9 @@
     if (!initPromise) {
       initPromise = (async () => {
         if (!window.msal) throw new Error('Microsoft sign-in library failed to load.');
-        if (!cfg.FABRIC_CLIENT_ID || !cfg.FABRIC_TENANT_ID || !cfg.FABRIC_GRAPHQL_ENDPOINT) {
-          throw new Error('config.js is missing FABRIC_TENANT_ID, FABRIC_CLIENT_ID or FABRIC_GRAPHQL_ENDPOINT.');
+        const unset = v => !v || /^[0-]+$/.test(v) || v.includes('<');
+        if (unset(cfg.FABRIC_CLIENT_ID) || unset(cfg.FABRIC_TENANT_ID) || unset(cfg.FABRIC_GRAPHQL_ENDPOINT)) {
+          throw new Error(`config.js is missing FABRIC_TENANT_ID, FABRIC_CLIENT_ID or the ${cfg.ENVIRONMENT || ''} FABRIC_GRAPHQL_ENDPOINT.`);
         }
         client = new msal.PublicClientApplication({
           auth: {

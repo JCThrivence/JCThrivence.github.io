@@ -16,7 +16,7 @@ Browser ── Entra ID token (MSAL, same account) ──> Fabric API for GraphQ
 | --- | --- |
 | `app.js` | Every Supabase call is now a call to a stored procedure. The calculations and screens are unchanged. |
 | `db.js` | New. Signs in to Fabric (usually silently) and calls procedures through GraphQL. Exposes `window.PricingDb`. |
-| `config.js` | Now holds the tenant ID, app (client) ID and GraphQL endpoint instead of the Supabase URL and key. None of these are secrets. |
+| `config.js` | Same production/staging switch by hostname as before, but each environment now has a Fabric GraphQL endpoint instead of a Supabase URL and key. Tenant and app (client) IDs are shared. None of these are secrets. |
 | `auth-redirect.html` | New. A blank page that Microsoft sign-in returns to. |
 | `vendor/msal-browser-4.30.0.min.js` | Microsoft Authentication Library (MIT licence), served from the site so it doesn't depend on a CDN. |
 | `index.html` | Loads MSAL, `config.js`, `db.js` and `app.js` instead of supabase-js. Two lines of text updated. |
@@ -42,14 +42,23 @@ In the Fabric version:
 - **A save is one transaction**: project, scenario, team, phases, allocations and fees are all saved,
   or none of them is. In Supabase a failed save could leave half a scenario behind.
 
-**Once the move is done, rotate or disable the Supabase anon key.**
+**Once the move is done, disable the publishable keys of both Supabase projects** (or pause the
+projects). Until then, the old data stays readable and writable by anyone who has the old
+`config.js`.
 
 ---
 
 ## Setup
 
-You'll need a Fabric workspace on a capacity, the right to register an app in Entra ID (or
-someone who can), and the ability to create a security group.
+You'll need Fabric on a capacity, the right to register an app in Entra ID (or someone who can),
+and the ability to create a security group.
+
+**Two environments, as today.** `config.js` sends `apps.thrivence.com` to production and every other
+address (PR previews, localhost) to staging, so an unknown host can never write to production data.
+Do steps 1–3 **twice**: once for production, once for staging. The simplest layout is two
+workspaces, e.g. **Pricing Tool** and **Pricing Tool (Staging)**, each with its own SQL database and
+GraphQL API. Then access to staging can be broader without touching production. Steps 4–5 are done
+once.
 
 ### 1. Create the database and run the scripts
 
@@ -97,7 +106,8 @@ someone who can), and the ability to create a security group.
 4. Select **Load**.
 5. On the API, select **… → Manage permissions → Add user**, add **Pricing Tool Users**, tick
    **Run Queries and Mutations**, and grant.
-6. Select **Copy endpoint** and keep the URL for step 5.
+6. Select **Copy endpoint** and keep the URL for step 5. You'll have one for production and one
+   for staging.
 
 Quick check in the API's query editor (run as yourself):
 
@@ -112,10 +122,18 @@ and `admins`. If `me.email` isn't your sign-in address in lower case, see Troubl
 
 1. **Entra ID → App registrations → New registration**: name `Pricing Tool (Fabric data)`, single
    tenant.
-2. **Authentication → Add a platform → Single-page application**. Redirect URI:
-   `https://<your site>/auth-redirect.html`. Add one per hostname the tool is served on (custom
-   domain *and* `*.azurestaticapps.net` if both are used), plus
-   `http://localhost:4280/auth-redirect.html` if you test locally with the SWA CLI.
+2. **Authentication → Add a platform → Single-page application**. Add a redirect URI for every
+   address the tool is opened from:
+   - `https://apps.thrivence.com/auth-redirect.html`
+   - your staging address(es), e.g. the site's `….azurestaticapps.net` host
+   - `http://localhost:4280/auth-redirect.html` if you test locally with the SWA CLI
+
+   **PR previews:** Static Web Apps gives each pull request its own address, and Entra ID doesn't
+   accept wildcards in redirect URIs. Until a preview's address is added here, signing in to Fabric
+   on that preview fails with `AADSTS50011`. Add a preview's
+   `https://<preview host>/auth-redirect.html` when you need to test on it; the registration allows
+   up to 256 SPA redirect URIs. Alternatively, test on a named branch environment, whose address
+   stays the same.
 3. **API permissions → Add a permission → Power BI Service → Delegated →
    `GraphQLApi.Execute.All`**. Then **Grant admin consent** so users aren't asked to consent
    themselves; some tenants don't allow user consent at all.
@@ -126,13 +144,9 @@ keeps the two concerns apart.
 
 ### 5. Fill in `config.js`
 
-```js
-window.APP_CONFIG = {
-  FABRIC_TENANT_ID: '<Directory (tenant) ID>',
-  FABRIC_CLIENT_ID: '<Application (client) ID>',
-  FABRIC_GRAPHQL_ENDPOINT: '<endpoint copied in step 3>'
-};
-```
+Fill in `TENANT_ID` and `CLIENT_ID` from step 4, and the production and staging
+`FABRIC_GRAPHQL_ENDPOINT`s from step 3. The hostname switch is unchanged. If a value is still a
+placeholder, the sign-in screen says so instead of trying to connect.
 
 ### 6. If the site has a Content Security Policy
 
@@ -149,14 +163,20 @@ served as they are, so this only matters if a route rule rewrites it.
 
 Do this when nobody is using the tool, because later Supabase edits won't be copied.
 
-1. On any machine with Node 18 or later, run:
+Do it once per environment: production Supabase into the production database, staging Supabase
+into the staging database. The Supabase URLs and publishable keys are the ones in the old
+`config.js`. A publishable key is enough, because the current RLS policies let `anon` read every table.
+
+1. On any machine with Node 18 or later, run (production shown; repeat with the staging URL and key
+   into a separate file):
 
    ```bash
-   SUPABASE_URL=https://<project>.supabase.co SUPABASE_KEY=<anon or service_role key> node sql/fabric/export-supabase-data.mjs > 04_migrate_data.sql
+   SUPABASE_URL=https://syzzzwofvfkexecjkmsz.supabase.co SUPABASE_KEY=<production publishable key> node sql/fabric/export-supabase-data.mjs > 04_migrate_data.sql
    ```
 
    It reads every table, 1,000 rows per request, and writes one T-SQL script that inserts
-   everything in a single transaction.
+   everything in a single transaction. Both new-style `sb_publishable_…` keys and older JWT keys
+   work.
 
    **`04_migrate_data.sql` contains your pricing data, including cost rates. Don't commit it,** and
    delete it when you're done.
@@ -213,7 +233,8 @@ other Fabric tools can report on `pricing.*` without touching the app.
 
 | Symptom | Likely cause |
 | --- | --- |
-| "config.js is missing …" | `config.js` still has placeholders. |
+| "config.js is missing …" | `config.js` still has placeholders for that environment. |
+| Sign-in works on apps.thrivence.com but not on a PR preview | That preview's `https://<host>/auth-redirect.html` isn't registered (step 4.2). |
 | `AADSTS50011` redirect URI mismatch | The exact `https://<host>/auth-redirect.html` isn't registered as a **Single-page application** URI. |
 | `AADSTS65001` consent required | Grant admin consent for `GraphQLApi.Execute.All` (step 4.3). |
 | HTTP 401/403 from the GraphQL endpoint | The user isn't given **Run Queries and Mutations** on the API, or the database isn't shared with them. |

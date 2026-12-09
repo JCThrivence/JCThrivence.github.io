@@ -56,13 +56,17 @@ const ORDER = { admins: 'email', complexity_assessments: 'project_id', scenario_
 // Timestamp columns the new tables fill in themselves when the old row has none.
 const DB_DEFAULTED = new Set(['created_at', 'updated_at']);
 
+// New-style keys (sb_publishable_..., sb_secret_...) go in the apikey header only;
+// Supabase rejects them as a Bearer token. Legacy JWT keys (eyJ...) need both.
+const authHeaders = key.startsWith('eyJ') ? { apikey: key, Authorization: `Bearer ${key}` } : { apikey: key };
+
 async function fetchAll(table) {
   const rows = [];
   const pageSize = 1000;   // Supabase's default max rows per request
   const order = ORDER[table] || 'id';
   for (let from = 0; ; from += pageSize) {
     const res = await fetch(`${url}/rest/v1/${table}?select=*&order=${order}`, {
-      headers: { apikey: key, Authorization: `Bearer ${key}`, Range: `${from}-${from + pageSize - 1}`, 'Range-Unit': 'items' }
+      headers: { ...authHeaders, Range: `${from}-${from + pageSize - 1}`, 'Range-Unit': 'items' }
     });
     if (!res.ok) throw new Error(`${table}: HTTP ${res.status} ${await res.text()}`);
     const page = await res.json();
