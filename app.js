@@ -1605,7 +1605,7 @@
     $('p', els.unlockOverlay).textContent = `Signed in as ${principal.userDetails}. One more step: allow this page to reach the pricing database.`;
     const btn = els.unlockBtn;
     btn.textContent = 'Continue with Microsoft';
-    btn.removeAttribute('href');
+    btn.setAttribute('href', '#');   // keeps the link styling and pointer; the click handler stops navigation
     btn.setAttribute('role', 'button');
     btn.onclick = async (e) => {
       e.preventDefault();
