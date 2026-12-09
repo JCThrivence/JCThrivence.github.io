@@ -1,138 +1,249 @@
-# Moving the Pricing Tool's data from Supabase to a SQL database in Fabric
+# Pricing Tool: moving from Supabase to a SQL database in Fabric
 
-This setup adds no new servers. The browser signs the user in with Entra ID and calls
-**Fabric API for GraphQL**. That API runs stored procedures in a **SQL database in Fabric** as the
-signed-in user. The only pieces involved are things you already have: Fabric, Entra ID,
-and the existing site hosting.
+The pricing tool keeps running in Azure Static Web Apps exactly as it does today. Only where the
+data lives changes: it moves from Supabase to a **SQL database in Microsoft Fabric**. The page
+reaches it through **Fabric API for GraphQL**, using the same Microsoft account people already
+sign in with. Nothing new is hosted: no Azure Functions, no servers, no secrets in the site.
 
 ```
-Browser (pricing tool) --Entra ID sign-in (MSAL)--> token
-Browser --HTTPS + token--> Fabric API for GraphQL --as the user--> SQL database in Fabric
-                                                                      pricing.SaveProject / ListProjects / GetProject / DeleteProject
+Browser ── Static Web Apps sign-in (unchanged) ──> the site
+Browser ── Entra ID token (MSAL, same account) ──> Fabric API for GraphQL ── as that user ──> SQL database (pricing.*)
 ```
 
-## What's in this repo
+## What changed in the code
 
-| File | Purpose |
+| File | Change |
 | --- | --- |
-| `fabric/schema.sql` | Creates the `pricing` schema: the `Project`, `Phase` and `Assignment` tables, four stored procedures, and the `pricing_app_user` role |
-| `fabric/fabric-data.js` | Browser data layer: sign-in, token handling, GraphQL calls. Exposes `window.FabricData` |
-| `fabric/fabric-config.example.js` | Template for tenant ID, client ID and GraphQL endpoint. Copy it to `fabric/fabric-config.js` |
-| `fabric/redirect.html` | Blank page used as the sign-in popup's redirect target |
-| `vendor/msal-browser-4.30.0.min.js` | Microsoft Authentication Library (MIT), included so the tool doesn't depend on a CDN |
-| `app.js` | Adds **Save to Fabric** and **Open from Fabric** handlers. They only turn on when the buttons below exist |
+| `app.js` | Every Supabase call is now a call to a stored procedure. The calculations and screens are unchanged. |
+| `db.js` | New. Signs in to Fabric (usually silently) and calls procedures through GraphQL. Exposes `window.PricingDb`. |
+| `config.js` | Now holds the tenant ID, app (client) ID and GraphQL endpoint instead of the Supabase URL and key. None of these are secrets. |
+| `auth-redirect.html` | New. A blank page that Microsoft sign-in returns to. |
+| `vendor/msal-browser-4.30.0.min.js` | Microsoft Authentication Library (MIT licence), served from the site so it doesn't depend on a CDN. |
+| `index.html` | Loads MSAL, `config.js`, `db.js` and `app.js` instead of supabase-js. Two lines of text updated. |
+| `sql/fabric/01_schema.sql` | Tables in schema `pricing`, with the same column names as Supabase. |
+| `sql/fabric/02_procedures.sql` | The 17 procedures the app calls, plus two helper functions. |
+| `sql/fabric/03_security.sql` | The `pricing_app_user` role: execute procedures, nothing else. |
+| `sql/fabric/export-supabase-data.mjs` | One-off export of the existing Supabase data as a T-SQL script. |
 
-Cost rates never go to the database. `fabric-data.js` builds the saved document from a fixed list
-of allowed fields, and `pricing.SaveProject` rejects any payload that contains a `costRate` or
-`cost` field. Only the inputs (phases, resources, hours, bill rates) and the total hours and
-revenue are stored.
+### Security is tighter than before
 
-## Setup steps
+Today the Supabase anon key in `config.js` is public: anyone who opens the site's files has it. Row-level
+security grants `anon` full access to every table, including cost rates and the admin list. The
+Admin tab is hidden in the browser, but nothing in the database enforces it.
 
-### 1. Create the database (Fabric admin or workspace admin)
-1. In the Fabric workspace, select **New item → SQL database** and name it something like `PricingTool`.
-2. Open the database, select **New query**, paste in all of `fabric/schema.sql`, and run it.
-3. Create an Entra ID security group, for example **Pricing Tool Users**, then run:
+In the Fabric version:
+
+- People can only **run the pricing procedures**. They cannot read or change tables directly, even
+  with their own token and a SQL client.
+- **Admin actions are checked in the database.** Every admin procedure looks up the caller's
+  Microsoft sign-in in `pricing.admins` and refuses anyone else. The admin list is returned only to
+  admins.
+- **Audit fields** ("created by" and "last edited by") come from the sign-in, not from the browser.
+- **A save is one transaction**: project, scenario, team, phases, allocations and fees are all saved,
+  or none of them is. In Supabase a failed save could leave half a scenario behind.
+
+**Once the move is done, rotate or disable the Supabase anon key.**
+
+---
+
+## Setup
+
+You'll need a Fabric workspace on a capacity, the right to register an app in Entra ID (or
+someone who can), and the ability to create a security group.
+
+### 1. Create the database and run the scripts
+
+1. In the Fabric workspace: **New item → SQL database**. Name it, e.g. `PricingTool`.
+2. Connect to it with **SSMS** or **VS Code (mssql extension)**. Fabric shows the server name under
+   the database's **Settings → Connection strings**. Sign in with Microsoft Entra.
+   These scripts use `GO` batch separators, which SSMS and VS Code handle. If you'd rather use
+   Fabric's web query editor and it rejects `GO`, run each section between `GO`s separately.
+3. Run, in order: `sql/fabric/01_schema.sql`, `02_procedures.sql`, `03_security.sql`. All three can be
+   re-run safely.
+
+### 2. Decide who can use the tool
+
+1. In Entra ID, create a security group, e.g. **Pricing Tool Users**, and add the people who use the
+   tool.
+2. In the database, run (with your group's exact name):
+
    ```sql
    CREATE USER [Pricing Tool Users] FROM EXTERNAL PROVIDER;
    ALTER ROLE pricing_app_user ADD MEMBER [Pricing Tool Users];
    ```
-   Members of this group can run the four procedures and nothing else.
+3. **Share the database item** with the group. In the workspace, on the database, select **… → Share**,
+   add the group, and leave every extra checkbox **unticked**. That gives Read, which only lets them
+   connect; the role above decides what they can do.
 
-### 2. Create the GraphQL API
-1. In the database, select **New → API for GraphQL** and name it `PricingToolApi`.
-2. When asked for connectivity, choose **Single sign-on (SSO)**. That way each call runs as the
-   signed-in user, and `CreatedBy`/`UpdatedBy` record who saved.
-3. In **Choose data**, select only the four stored procedures in the `pricing` schema:
-   `SaveProject`, `ListProjects`, `GetProject` and `DeleteProject`. Don't select the tables.
-4. Open the **Schema explorer** and check the generated mutation names. They should be
-   `executeSaveProject`, `executeListProjects`, `executeGetProject` and `executeDeleteProject`.
-   If yours are different, set them under `operations` in `fabric-config.js`.
-5. Select **Copy endpoint** and keep the URL for step 4.
+> Don't give tool users a **Contributor**, **Member** or **Admin** role on the workspace. Those
+> roles get full access to the database and bypass everything above. Share the two items instead.
 
-### 3. Give users access
-- **SQL database item → Share:** share it with **Pricing Tool Users** with only the basic **Read**
-  permission. Leave the extra boxes ("Read all data", etc.) unchecked.
-- **API for GraphQL item → Manage permissions → Add user:** add **Pricing Tool Users** with
-  **Run Queries and Mutations**.
-- Don't add pricing users to the workspace itself. A Contributor role would give them direct
-  access to the tables.
+### 3. Create the GraphQL API
+
+1. Open the database and select **New → GraphQL API** (or **New item → API for GraphQL** in the
+   workspace). Name it, e.g. `PricingToolApi`.
+2. **Get data / Select data source** → choose **Single sign-on (SSO)** connectivity. This matters:
+   SSO makes each request run as the signed-in person, which is what makes the admin checks and
+   audit fields work. *Saved credentials* would run everyone as one account.
+3. Choose the `PricingTool` database. In **Choose data**, open schema **pricing → Stored procedures**
+   and tick all 17:
+
+   `AddAdmin`, `CreateClient`, `DeleteRole`, `GetProject`, `GetProjectComparison`, `GetReferenceData`,
+   `GetScenario`, `ListAllResources`, `ListProjects`, `RemoveAdmin`, `RenameScenario`, `SaveProject`,
+   `SaveResource`, `SaveRole`, `SetPreferredScenario`, `SetResourceActive`, `SetScenarioArchived`
+
+   Don't tick any tables or views. Leave the procedures as **mutations**, which is the default, and
+   keep their names: the app calls them as `execute<Name>`.
+4. Select **Load**.
+5. On the API, select **… → Manage permissions → Add user**, add **Pricing Tool Users**, tick
+   **Run Queries and Mutations**, and grant.
+6. Select **Copy endpoint** and keep the URL for step 5.
+
+Quick check in the API's query editor (run as yourself):
+
+```graphql
+mutation { executeGetReferenceData { Result } }
+```
+
+You should get one row whose `Result` is a JSON document with `me`, `roles`, `resources`, `clients`
+and `admins`. If `me.email` isn't your sign-in address in lower case, see Troubleshooting.
 
 ### 4. Register the app in Entra ID
-1. Go to **Entra ID → App registrations → New registration**. Name it `Thrivence Pricing Tool` and
-   choose single tenant.
-2. Under **Authentication → Add a platform → Single-page application**, add these redirect URIs:
-   - `https://<your-site-host>/fabric/redirect.html`
-   - for local testing, also `http://localhost:8080/fabric/redirect.html`
-3. Under **API permissions → Add a permission → Power BI Service → Delegated**, add
-   `GraphQLApi.Execute.All`. If your tenant requires it, select **Grant admin consent**.
-4. Note the **Application (client) ID** and **Directory (tenant) ID**.
-5. Optional: under **Enterprise applications → (the app) → Properties**, set **Assignment
-   required** to *Yes* and assign **Pricing Tool Users**, so only that group can sign in.
 
-### 5. Configure and wire up the page
-1. Copy `fabric/fabric-config.example.js` to `fabric/fabric-config.js` and fill in the tenant ID,
-   client ID and GraphQL endpoint. None of these are secrets.
-2. In the pricing tool's `index.html`, load the scripts **before** `app.js`:
-   ```html
-   <script src="vendor/msal-browser-4.30.0.min.js"></script>
-   <script src="fabric/fabric-config.js"></script>
-   <script src="fabric/fabric-data.js"></script>
-   <script src="protected_resources.js"></script>
-   <script src="app.js"></script>
+1. **Entra ID → App registrations → New registration**: name `Pricing Tool (Fabric data)`, single
+   tenant.
+2. **Authentication → Add a platform → Single-page application**. Redirect URI:
+   `https://<your site>/auth-redirect.html`. Add one per hostname the tool is served on (custom
+   domain *and* `*.azurestaticapps.net` if both are used), plus
+   `http://localhost:4280/auth-redirect.html` if you test locally with the SWA CLI.
+3. **API permissions → Add a permission → Power BI Service → Delegated →
+   `GraphQLApi.Execute.All`**. Then **Grant admin consent** so users aren't asked to consent
+   themselves; some tenants don't allow user consent at all.
+4. Note the **Application (client) ID** and **Directory (tenant) ID** from the Overview page.
+
+This can be a new registration or the one Static Web Apps already uses for sign-in. A separate one
+keeps the two concerns apart.
+
+### 5. Fill in `config.js`
+
+```js
+window.APP_CONFIG = {
+  FABRIC_TENANT_ID: '<Directory (tenant) ID>',
+  FABRIC_CLIENT_ID: '<Application (client) ID>',
+  FABRIC_GRAPHQL_ENDPOINT: '<endpoint copied in step 3>'
+};
+```
+
+### 6. If the site has a Content Security Policy
+
+If `staticwebapp.config.json` sets a `Content-Security-Policy` header, it must allow:
+
+- `connect-src`: `https://login.microsoftonline.com` and the GraphQL endpoint's host (the
+  `….graphql.fabric.microsoft.com` part of the URL)
+- `frame-src`: `https://login.microsoftonline.com`, for silent sign-in
+
+Also make sure `/auth-redirect.html` isn't caught by a `navigationFallback` rewrite. Real files are
+served as they are, so this only matters if a route rule rewrites it.
+
+### 7. Move the existing data
+
+Do this when nobody is using the tool, because later Supabase edits won't be copied.
+
+1. On any machine with Node 18 or later, run:
+
+   ```bash
+   SUPABASE_URL=https://<project>.supabase.co SUPABASE_KEY=<anon or service_role key> node sql/fabric/export-supabase-data.mjs > 04_migrate_data.sql
    ```
-3. Add the two buttons next to the existing Save/Open Project buttons:
-   ```html
-   <button class="btn secondary" id="openFabricBtn">Open from Fabric</button>
-   <button class="btn primary" id="saveFabricBtn">Save to Fabric</button>
+
+   It reads every table, 1,000 rows per request, and writes one T-SQL script that inserts
+   everything in a single transaction.
+
+   **`04_migrate_data.sql` contains your pricing data, including cost rates. Don't commit it,** and
+   delete it when you're done.
+2. Run `04_migrate_data.sql` against the database, after steps 1–3 and while the tables are still
+   empty. The last statement lists each table's expected and loaded row count; they should match.
+   If anything fails, the whole load is rolled back. The usual cause is an orphan row in Supabase
+   (e.g. an allocation pointing at a deleted team member); fix or delete it there and run again.
+
+   IDs are kept exactly as they are, so links between projects, scenarios and team members don't change.
+3. If you're **not** migrating, add the first admin yourself:
+
+   ```sql
+   INSERT pricing.admins (email, name) VALUES (N'you@thrivence.com', N'Your Name');
    ```
-4. Remove the Supabase client `<script>`/import, the Supabase URL and anon key, and every
-   `supabase.from(...)` call. Point those calls at `window.FabricData` instead:
 
-   | Supabase | Fabric |
-   | --- | --- |
-   | `supabase.from('projects').insert(...)` / `.upsert(...)` | `FabricData.saveProject(project, { projectId, totals })` |
-   | `supabase.from('projects').select(...)` | `FabricData.listProjects()` |
-   | `supabase.from('projects').select().eq('id', id)` | `FabricData.getProject(id)` |
-   | `supabase.from('projects').delete().eq('id', id)` | `FabricData.deleteProject(id)` |
-   | `supabase.auth.*` | `FabricData.signIn()` / `signOut()` / `getAccount()` |
+   Use the address `SELECT LOWER(SUSER_SNAME());` returns for you. Admins are matched on that.
 
-   The first save of a new project returns a `ProjectId`. Pass it back on later saves so they
-   update that project instead of creating a new one. `app.js` already does this.
+### 8. Deploy and test
 
-### 6. Move existing Supabase data
-Pick whichever fits how much data there is:
-- **Small amount:** export each Supabase row's project JSON, open it in the tool with
-  **Open Project**, and select **Save to Fabric**.
-- **Larger amount:** in Supabase, export the table as CSV (Table editor → Export) or connect a
-  Fabric **Dataflow Gen2** or **pipeline** to Supabase's Postgres connection string. Load the
-  rows into a staging table, then call `pricing.SaveProject` once per row from the Fabric query
-  editor so the Phase and Assignment tables get filled in too.
+Deploy the site as usual. Then check:
 
-Compare the row counts in `pricing.Project` with Supabase before turning Supabase off.
+- [ ] Sign in: the app opens. At most, a one-time **Continue with Microsoft** button appears.
+- [ ] An admin sees the **Admin** tab; a non-admin doesn't.
+- [ ] Open an existing project: phases, team, allocations and fees match what Supabase had.
+- [ ] Create a project with a new client, save, reload, and open it again.
+- [ ] Clone a scenario, set it preferred, archive the old one, rename one.
+- [ ] Admin: add a team member, edit a tier, add and remove an admin.
+- [ ] As a non-admin, try the Admin actions from the browser console, e.g.
+  `PricingDb.call('AddAdmin', { Email: 'x@y.com' })`. You should get "Only admins can do this."
 
-### 7. Test checklist
-- [ ] Signing in shows the Microsoft popup, and only group members can get in.
-- [ ] **Save to Fabric** creates a row in `pricing.Project`, and the Phase and Assignment rows match.
-- [ ] Saving the same project again updates the same row instead of adding a new one.
-- [ ] `ProjectJson` contains no cost data: `SELECT * FROM pricing.Project WHERE ProjectJson LIKE '%cost%'` returns 0 rows.
-- [ ] **Open from Fabric** reloads the project exactly as it was saved.
-- [ ] A user outside the group gets an error, not data.
-- [ ] Running `SELECT * FROM pricing.Project` directly as a group member is denied (they only have EXECUTE).
+---
+
+## How it works
+
+**Sign-in.** Static Web Apps still handles the site sign-in (`/.auth/me`). After that, `db.js` asks
+Entra ID for a second token, for Fabric, for the same account. Usually this is silent. If the browser
+blocks it (third-party cookies) or consent is needed, the sign-in screen shows **Continue with
+Microsoft**, which opens a popup once. The Fabric token is kept in session storage, so it's gone when
+the tab closes.
+
+**Calls.** Every procedure takes string arguments and returns one row with a single `Result` column
+holding JSON in the same snake_case shape Supabase returned. `db.call('GetScenario', { ScenarioId })`
+sends `mutation GetScenario($ScenarioId: String!) { executeGetScenario(ScenarioId: $ScenarioId) { Result } }`
+and returns the parsed JSON. Errors raised with `THROW` in a procedure reach the user as the alert
+text.
+
+**Who is calling.** Inside the database, `pricing.CurrentUserEmail()` is `LOWER(SUSER_SNAME())`, the
+caller's Microsoft sign-in name. It's used for admin checks and the audit columns.
+
+**Reporting.** Tables in a Fabric SQL database are mirrored to OneLake automatically, so Power BI and
+other Fabric tools can report on `pricing.*` without touching the app.
 
 ## Troubleshooting
-- **401/403 from the endpoint:** the user is missing *Run Queries and Mutations* on the API
-  item, or *Read* on the database item, or the app registration is missing `GraphQLApi.Execute.All`.
-- **"The EXECUTE permission was denied":** the user isn't in the Entra group that was added to
-  `pricing_app_user`, or the group has no `CREATE USER` in the database yet.
-- **Unknown field `executeSaveProject`:** the mutation name differs. Check the Schema explorer
-  and update `operations` in `fabric-config.js`.
-- **Popup closes and nothing happens, or a redirect URI mismatch error:** the redirect URI in
-  `fabric-config.js` (or the default `<site>/fabric/redirect.html`) must exactly match one
-  registered as a *Single-page application* URI.
-- **Errors while the Fabric capacity is paused:** the database and the API need a running capacity.
 
-## Bonus: reporting
-A SQL database in Fabric copies its tables into OneLake automatically, so `pricing.Project`,
-`pricing.Phase` and `pricing.Assignment` show up in the database's SQL analytics endpoint.
-They're ready for a Power BI semantic model with no extra pipeline.
+| Symptom | Likely cause |
+| --- | --- |
+| "config.js is missing …" | `config.js` still has placeholders. |
+| `AADSTS50011` redirect URI mismatch | The exact `https://<host>/auth-redirect.html` isn't registered as a **Single-page application** URI. |
+| `AADSTS65001` consent required | Grant admin consent for `GraphQLApi.Execute.All` (step 4.3). |
+| HTTP 401/403 from the GraphQL endpoint | The user isn't given **Run Queries and Mutations** on the API, or the database isn't shared with them. |
+| "The EXECUTE permission was denied" | The user isn't in the database role. Check the `CREATE USER … FROM EXTERNAL PROVIDER` and `ALTER ROLE` step. |
+| `Cannot query field "executeX"` | That procedure wasn't ticked in **Choose data**, or was renamed in the API. Re-open **Get data**, tick it, and keep the default name. After changing a procedure's output, refresh the API's schema too. |
+| An admin isn't recognised as admin | Run `SELECT LOWER(SUSER_SNAME());` as that person (e.g. in the API editor via `executeGetReferenceData` → `me.email`) and make sure that exact value is in `pricing.admins`. |
+| Popup blocked | Allow popups for the site; the popup only opens from the **Continue** click. |
+
+## What has and hasn't been verified
+
+Tested here against SQL Server 2022, which runs the same engine as Fabric SQL database:
+
+- **All 17 procedures, through the real page.** A browser test drove the actual `index.html`,
+  `app.js` and `db.js` through every screen:
+  - create, save, re-save, clone, set preferred, archive and rename;
+  - all the Admin actions;
+  - the "Continue with Microsoft" path.
+
+  A stand-in for the GraphQL endpoint ran each mutation as the signed-in user's own database login.
+- **The security model.** A non-admin is refused admin actions and can't read tables directly.
+- **The export script.** Tested against a fake Supabase API:
+  - paging across 3,900 rows;
+  - quotes, line breaks and accented names;
+  - numeric IDs and missing timestamps.
+
+  Its output loaded with matching row counts.
+
+Only checkable in your tenant:
+
+- **The exact response shape of Fabric's generated mutations.** `db.js` accepts both a single row
+  and a list.
+- **That `SUSER_SNAME()` returns the user's sign-in address under GraphQL SSO.** The quick check in
+  step 3 confirms it.

@@ -1,7 +1,9 @@
 (() => {
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-  const supabase = window.supabase.createClient(window.APP_CONFIG.SUPABASE_URL, window.APP_CONFIG.SUPABASE_ANON_KEY);
+  // All reads and writes go through stored procedures in the SQL database in
+  // Fabric (see db.js and sql/fabric/02_procedures.sql).
+  const db = window.PricingDb;
   let config = JSON.parse($('#defaultPricingConfig').textContent);
   config.roles = [];
   config.resources = [];
@@ -873,14 +875,19 @@
       $('.sc-rename', div)?.addEventListener('click', async () => {
         const name = await textPrompt({ title: 'Rename Scenario', value: meta.name, confirmLabel: 'Rename' });
         if (!name) return;
-        if (isActive) { scenario.name = name; changed(); }
-        if (meta.id) { await supabase.from('scenarios').update({ name, updated_at: new Date().toISOString() }).eq('id', meta.id); const m = scenarioMetaFor(meta.id); if (m) m.name = name; }
+        if (meta.id) {
+          try { await db.call('RenameScenario', { ScenarioId: meta.id, Name: name }); }
+          catch (err) { console.error(err); alert(`Could not rename scenario: ${err.message}`); return; }
+          const m = scenarioMetaFor(meta.id); if (m) m.name = name;
+        }
+        if (isActive) { scenario.name = name; if (!meta.id) changed(); }
         render();
       });
       $('.sc-archive', div)?.addEventListener('click', async () => {
         const next = !meta.archived;
         if (next && meta.is_preferred) { alert('The preferred scenario cannot be archived. Set another scenario as preferred first.'); return; }
-        await supabase.from('scenarios').update({ archived: next, updated_at: new Date().toISOString() }).eq('id', meta.id);
+        try { await db.call('SetScenarioArchived', { ScenarioId: meta.id, Archived: next }); }
+        catch (err) { console.error(err); alert(`Could not update scenario: ${err.message}`); return; }
         const m = scenarioMetaFor(meta.id); if (m) m.archived = next;
         renderScenarioList();
       });
@@ -896,9 +903,7 @@
     if (!id) return;
     if (!project.id) { alert('Save the project first.'); return; }
     try {
-      await supabase.from('scenarios').update({ is_preferred: false }).eq('project_id', project.id).eq('is_preferred', true);
-      const { error } = await supabase.from('scenarios').update({ is_preferred: true, updated_at: new Date().toISOString() }).eq('id', id);
-      if (error) throw error;
+      await db.call('SetPreferredScenario', { ScenarioId: id });
       scenariosMeta.forEach(m => { m.is_preferred = String(m.id) === String(id); });
       scenario.isPreferred = String(scenario.id) === String(id);
       renderContext(); renderScenarioList();
@@ -941,26 +946,13 @@
   async function refreshCompareData() {
     if (!project.id) { compareData = null; renderCompare(); return; }
     try {
-      const { data: scens, error } = await supabase.from('scenarios').select('*').eq('project_id', project.id).order('created_at');
-      if (error) throw error;
+      // One call returns every scenario plus the phases, assignments and fee
+      // add-ons of the non-archived ones.
+      const data = await db.call('GetProjectComparison', { ProjectId: project.id });
+      const scens = data.scenarios;
       scenariosMeta = scens.map(s => ({ id: s.id, name: s.name, notes: s.notes, is_preferred: s.is_preferred, archived: s.archived, updated_at: s.updated_at, fixed_fee_price: s.fixed_fee_price }));
       const active = scens.filter(s => !s.archived);
-      const ids = active.map(s => s.id);
-      let phases = [], assignments = [], addons = [];
-      if (ids.length) {
-        const { data: phRows, error: phErr } = await supabase.from('phases').select('*').in('scenario_id', ids).order('sort_order');
-        if (phErr) throw phErr;
-        phases = phRows;
-        const phaseIds = phases.map(p => p.id);
-        if (phaseIds.length) {
-          const { data: aRows, error: aErr } = await supabase.from('assignments').select('*').in('phase_id', phaseIds);
-          if (aErr) throw aErr;
-          assignments = aRows;
-        }
-        const { data: faRows, error: faErr } = await supabase.from('scenario_fee_addons').select('*').in('scenario_id', ids);
-        if (faErr) throw faErr;
-        addons = faRows;
-      }
+      const phases = data.phases, assignments = data.assignments, addons = data.fee_addons;
       compareData = {
         rows: active.map(s => {
           const sPhases = phases.filter(p => p.scenario_id === s.id).map(p => ({
@@ -1126,15 +1118,16 @@
   window.addEventListener('beforeprint', () => { if (project && scenario) renderReport(); });
 
   // ============================================================
-  // SUPABASE PERSISTENCE
+  // PERSISTENCE (SQL database in Fabric, via stored procedures)
   // ============================================================
 
-  async function loadResourcesAndRoles() {
-    const { data: roles, error: rolesErr } = await supabase.from('roles').select('*').order('sort_order');
-    if (rolesErr) throw rolesErr;
+  // One call at start-up (and after admin edits): tiers, active team members,
+  // clients with project counts, the admin list (admins only) and whether the
+  // signed-in user is an admin.
+  async function loadReferenceData() {
+    const ref = await db.call('GetReferenceData');
+    const roles = ref.roles, resources = ref.resources;
     config.roles = roles.map(r => ({ id: r.id, name: r.name, costRate: Number(r.cost_rate), minimumRate: Number(r.minimum_rate), maximumRate: Number(r.maximum_rate), defaultRate: Number(r.default_rate), sortOrder: Number(r.sort_order || 0) }));
-    const { data: resources, error: resErr } = await supabase.from('resources').select('*').eq('active', true);
-    if (resErr) throw resErr;
     config.resources = resources.map(r => ({ id: String(r.id), name: r.name, title: r.title || '', roleId: r.role_id, resourceType: r.resource_type || '', costRate: r.cost_rate, isMdApprover: !!r.is_md_approver, isPm: !!r.is_pm })).sort(compareResourcesFn);
     // FTEs cost at their tier's rate (no individual pay/cost is ever stored
     // for them). 1099 contractors cost at their own negotiated rate instead.
@@ -1143,30 +1136,28 @@
     // overstating profitability.
     protectedCosts = new Map(resources.map(r => [String(r.id), resolveCostRate(r.resource_type, r.cost_rate, roleById(r.role_id)?.costRate)]));
     missingCostRates = new Set(resources.filter(r => !Number.isFinite(resolveCostRate(r.resource_type, r.cost_rate, roleById(r.role_id)?.costRate))).map(r => String(r.id)));
-  }
 
-  async function loadClients() {
-    const { data, error } = await supabase.from('clients').select('id,name').order('name');
-    if (error) throw error;
-    clients = data;
-    const { data: pc } = await supabase.from('projects').select('client_id');
-    clientProjectCounts = new Map();
-    (pc || []).forEach(row => { if (row.client_id) clientProjectCounts.set(String(row.client_id), (clientProjectCounts.get(String(row.client_id)) || 0) + 1); });
+    clients = ref.clients.map(c => ({ id: c.id, name: c.name }));
+    clientProjectCounts = new Map(ref.clients.filter(c => Number(c.project_count) > 0).map(c => [String(c.id), Number(c.project_count)]));
+
+    // The database decides who is an admin; the admin-only procedures check
+    // again on every call, so this flag only controls what the UI shows.
+    adminsList = ref.admins || [];
+    isAdminUser = !!ref.me?.is_admin;
+    if (els.navAdminBtn) els.navAdminBtn.hidden = !isAdminUser;
   }
 
   async function listSavedProjects() {
-    const { data, error } = await supabase.from('projects').select('id,name,client,project_type,updated_at,client_id,clients(name),scenarios(count)').order('updated_at', { ascending: false });
-    if (error) throw error;
-    return data.map(p => ({ ...p, clientName: p.clients?.name || p.client || '', scenarioCount: p.scenarios?.[0]?.count ?? 0 }));
+    const data = await db.call('ListProjects');
+    return data.map(p => ({ ...p, clientName: p.client_name || p.client || '', scenarioCount: Number(p.scenario_count || 0) }));
   }
 
   async function loadProjectFromDb(projectId) {
-    const { data: proj, error: projErr } = await supabase.from('projects').select('*, clients(name)').eq('id', projectId).single();
-    if (projErr) throw projErr;
-    const { data: assess } = await supabase.from('complexity_assessments').select('*').eq('project_id', projectId).maybeSingle();
+    const data = await db.call('GetProject', { ProjectId: projectId });
+    const proj = data.project, assess = data.assessment, scens = data.scenarios;
     const assessment = Object.fromEntries(INTAKE_DIMS.map(d => [d.key, assess?.[d.key] ?? null]).concat([['notes', assess?.notes || '']]));
     project = {
-      id: proj.id, name: proj.name || '', clientId: proj.client_id, clientName: proj.clients?.name || proj.client || '',
+      id: proj.id, name: proj.name || '', clientId: proj.client_id, clientName: proj.client_name || proj.client || '',
       description: proj.description || '',
       projectType: proj.project_type || 'time_materials',
       targetRevenue: proj.target_revenue != null ? Number(proj.target_revenue) : null,
@@ -1177,8 +1168,6 @@
       mdResourceId: proj.md_resource_id || null, pmResourceId: proj.pm_resource_id || null,
       assessment
     };
-    const { data: scens, error: scErr } = await supabase.from('scenarios').select('*').eq('project_id', projectId).order('created_at');
-    if (scErr) throw scErr;
     scenariosMeta = scens.map(s => ({ id: s.id, name: s.name, notes: s.notes, is_preferred: s.is_preferred, archived: s.archived, updated_at: s.updated_at, fixed_fee_price: s.fixed_fee_price }));
     const pick = scens.find(s => s.is_preferred && !s.archived) || scens.find(s => !s.archived) || scens[0];
     if (pick) await loadScenarioFromDb(pick.id);
@@ -1190,22 +1179,9 @@
   }
 
   async function loadScenarioFromDb(scenarioId) {
-    const { data: s, error: sErr } = await supabase.from('scenarios').select('*').eq('id', scenarioId).single();
-    if (sErr) throw sErr;
-    const { data: phases, error: phaseErr } = await supabase.from('phases').select('*').eq('scenario_id', scenarioId).order('sort_order');
-    if (phaseErr) throw phaseErr;
-    const { data: teamRows, error: teamErr } = await supabase.from('scenario_resources').select('resource_id').eq('scenario_id', scenarioId);
-    if (teamErr) throw teamErr;
-    const phaseIds = phases.map(p => p.id);
-    let assignments = [];
-    if (phaseIds.length) {
-      const { data: aRows, error: aErr } = await supabase.from('assignments').select('*').in('phase_id', phaseIds);
-      if (aErr) throw aErr;
-      assignments = aRows;
-    }
-    const { data: addonRows, error: addonErr } = await supabase.from('scenario_fee_addons').select('*').eq('scenario_id', scenarioId).order('sort_order');
-    if (addonErr) throw addonErr;
-    let resourceIds = teamRows.map(r => String(r.resource_id));
+    const data = await db.call('GetScenario', { ScenarioId: scenarioId });
+    const s = data.scenario, phases = data.phases, assignments = data.assignments, addonRows = data.fee_addons;
+    let resourceIds = data.resource_ids.map(r => String(r.resource_id));
     if (!resourceIds.length) resourceIds = [...new Set(assignments.map(a => String(a.resource_id)))];
     scenario = {
       id: s.id, name: s.name, notes: s.notes || '', isPreferred: s.is_preferred, archived: s.archived,
@@ -1226,111 +1202,57 @@
     if (!typed) { project.clientId = null; return; }
     const existing = clients.find(c => c.name.toLowerCase() === typed.toLowerCase());
     if (existing) { project.clientId = existing.id; project.clientName = existing.name; return; }
-    const { data, error } = await supabase.from('clients').insert({ name: typed }).select().single();
-    if (error) throw error;
-    clients.push(data); clients.sort((a, b) => a.name.localeCompare(b.name));
-    project.clientId = data.id;
+    // CreateClient returns the existing row if someone else added the same name.
+    const data = await db.call('CreateClient', { Name: typed });
+    if (!clients.some(c => String(c.id) === String(data.id))) { clients.push(data); clients.sort((a, b) => a.name.localeCompare(b.name)); }
+    project.clientId = data.id; project.clientName = data.name;
   }
 
   async function saveProjectToDb() {
     els.saveStatus.textContent = 'Saving…';
     try {
       await ensureClient();
-      let projectId = project.id;
-      const nowIso = new Date().toISOString();
-      const editorEmail = currentUser?.userDetails || null, editorName = principalDisplayName(currentUser) || null;
-      const payload = {
-        name: project.name, client: project.clientName, client_id: project.clientId,
-        description: project.description, project_type: project.projectType, target_revenue: project.targetRevenue,
-        target_margin: project.targetMargin, notes: project.notes,
-        md_resource_id: project.mdResourceId || null, pm_resource_id: project.pmResourceId || null,
-        last_edited_by_email: editorEmail, last_edited_by_name: editorName, last_edited_at: nowIso,
-        updated_at: nowIso
-      };
-      if (!projectId) {
-        const { data, error } = await supabase.from('projects').insert({ ...payload, created_by_email: editorEmail, created_by_name: editorName }).select().single();
-        if (error) throw error;
-        projectId = data.id; project.id = projectId;
-        project.createdByEmail = editorEmail; project.createdByName = editorName; project.createdAt = data.created_at;
-      } else {
-        const { error } = await supabase.from('projects').update(payload).eq('id', projectId);
-        if (error) throw error;
-      }
-      project.lastEditedByEmail = editorEmail; project.lastEditedByName = editorName; project.lastEditedAt = nowIso;
+      const hasOtherScenarios = scenariosMeta.some(m => m.id && String(m.id) !== String(scenario.id));
+      if (!hasOtherScenarios && !scenario.id) scenario.isPreferred = true;
 
-      // Complexity assessment (one row per project).
-      const assessPayload = { project_id: projectId, notes: project.assessment.notes || '', updated_at: new Date().toISOString() };
-      INTAKE_DIMS.forEach(d => { assessPayload[d.key] = project.assessment[d.key]; });
-      const { error: assessErr } = await supabase.from('complexity_assessments').upsert(assessPayload);
-      if (assessErr) throw assessErr;
+      const assessment = { notes: project.assessment.notes || '' };
+      INTAKE_DIMS.forEach(d => { assessment[d.key] = project.assessment[d.key]; });
 
-      // Active scenario.
-      let scenarioId = scenario.id;
-      const hasOtherScenarios = scenariosMeta.some(m => m.id && String(m.id) !== String(scenarioId));
-      if (!hasOtherScenarios && !scenarioId) scenario.isPreferred = true;
-      const scenPayload = {
-        project_id: projectId, name: scenario.name, notes: scenario.notes,
-        archived: scenario.archived, fixed_fee_price: scenario.fixedFeePrice,
-        updated_at: new Date().toISOString()
-      };
-      if (!scenarioId) {
-        const { data, error } = await supabase.from('scenarios').insert({ ...scenPayload, is_preferred: scenario.isPreferred }).select().single();
-        if (error) throw error;
-        scenarioId = data.id; scenario.id = scenarioId;
-      } else {
-        const { error } = await supabase.from('scenarios').update(scenPayload).eq('id', scenarioId);
-        if (error) throw error;
-      }
+      // The whole save (project, assessment, scenario, roster, phases,
+      // assignments, fee add-ons) runs in one database transaction: it either
+      // all lands or none of it does. The editor's email is taken from their
+      // sign-in on the server, not from this payload. If two people save the
+      // same scenario at once, last save wins (known limitation, NF-05).
+      const res = await db.call('SaveProject', { Payload: {
+        editor_name: principalDisplayName(currentUser) || null,
+        project: {
+          id: project.id || '', name: project.name, client: project.clientName, client_id: project.clientId || '',
+          description: project.description, project_type: project.projectType, target_revenue: project.targetRevenue,
+          target_margin: project.targetMargin, notes: project.notes,
+          md_resource_id: project.mdResourceId || '', pm_resource_id: project.pmResourceId || ''
+        },
+        assessment,
+        scenario: {
+          id: scenario.id || '', name: scenario.name, notes: scenario.notes, archived: !!scenario.archived,
+          fixed_fee_price: scenario.fixedFeePrice, is_preferred: !!scenario.isPreferred
+        },
+        resource_ids: scenario.resourceIds.map(String),
+        phases: scenario.phases.map(phase => ({
+          name: phase.name, start_date: phase.startDate || null, end_date: phase.endDate || null,
+          assignments: phase.assignments.map(a => ({ resource_id: a.resourceId, hours_per_week: a.hoursPerWeek, vacation_days: a.vacationDays || 0, billing_rate: a.billingRate }))
+        })),
+        fee_addons: (scenario.feeAddons || []).filter(a => (a.name || '').trim()).map(a => ({ name: a.name, fee_type: a.feeType, cost: a.cost || 0, margin_pct: a.marginPct || 0 }))
+      } });
 
-      // Scenario roster.
-      await supabase.from('scenario_resources').delete().eq('scenario_id', scenarioId);
-      if (scenario.resourceIds.length) {
-        const { error } = await supabase.from('scenario_resources').insert(scenario.resourceIds.map(rid => ({ scenario_id: scenarioId, resource_id: rid })));
-        if (error) throw error;
-      }
-      // Legacy mirror: keep project_resources in step with the preferred
-      // scenario so anything still reading the v1 shape sees sane data.
-      if (scenario.isPreferred) {
-        await supabase.from('project_resources').delete().eq('project_id', projectId);
-        if (scenario.resourceIds.length) await supabase.from('project_resources').insert(scenario.resourceIds.map(rid => ({ project_id: projectId, resource_id: rid })));
-      }
-
-      // Replace this scenario's phases/assignments wholesale on each save.
-      // Simple and correct for a small team; if two people save the same
-      // scenario at once, last save wins (known limitation, NF-05).
-      const { data: oldPhases } = await supabase.from('phases').select('id').eq('scenario_id', scenarioId);
-      if (oldPhases?.length) {
-        await supabase.from('assignments').delete().in('phase_id', oldPhases.map(p => p.id));
-        await supabase.from('phases').delete().eq('scenario_id', scenarioId);
-      }
-      for (let i = 0; i < scenario.phases.length; i++) {
-        const phase = scenario.phases[i];
-        const { data: newPhaseRow, error: phaseErr } = await supabase.from('phases').insert({
-          project_id: projectId, scenario_id: scenarioId, name: phase.name,
-          start_date: phase.startDate || null, end_date: phase.endDate || null, sort_order: i
-        }).select().single();
-        if (phaseErr) throw phaseErr;
-        phase.id = newPhaseRow.id;
-        if (phase.assignments.length) {
-          const { error: aErr } = await supabase.from('assignments').insert(phase.assignments.map(a => ({
-            phase_id: newPhaseRow.id, resource_id: a.resourceId, hours_per_week: a.hoursPerWeek, vacation_days: a.vacationDays || 0, billing_rate: a.billingRate
-          })));
-          if (aErr) throw aErr;
-        }
-      }
-
-      // Fee add-ons: replace this scenario's set wholesale, same pattern as phases.
-      await supabase.from('scenario_fee_addons').delete().eq('scenario_id', scenarioId);
-      const validAddons = (scenario.feeAddons || []).filter(a => (a.name || '').trim());
-      if (validAddons.length) {
-        const { error: faErr } = await supabase.from('scenario_fee_addons').insert(validAddons.map((a, i) => ({
-          scenario_id: scenarioId, name: a.name, fee_type: a.feeType, cost: a.cost || 0, margin_pct: a.marginPct || 0, sort_order: i
-        })));
-        if (faErr) throw faErr;
-      }
+      project.id = res.project_id;
+      scenario.id = res.scenario_id;
+      scenario.isPreferred = !!res.is_preferred;
+      project.createdByEmail = res.created_by_email; project.createdByName = res.created_by_name; project.createdAt = res.created_at;
+      project.lastEditedByEmail = res.last_edited_by_email; project.lastEditedByName = res.last_edited_by_name; project.lastEditedAt = res.last_edited_at;
+      scenario.phases.forEach((phase, i) => { if (res.phase_ids[i]) phase.id = res.phase_ids[i].id; });
 
       await refreshCompareData();
-      // Phase IDs were just replaced with database UUIDs; re-render so the DOM
+      // Phase IDs were just replaced with new database IDs; re-render so the DOM
       // data-phase-id attributes match and recalcOnly() keeps working.
       render();
       markSaved('Saved');
@@ -1406,29 +1328,21 @@
   // ============================================================
   // ADMIN (team members, rate bands, admin allowlist)
   // ============================================================
-  // Client-side gate only: the app authenticates to Supabase as `anon`, and
-  // RLS grants `anon` full access to every table (see sql/05_open_rls_to_anon.sql
-  // and the README's "Access model"). Hiding the tab and checking isAdminUser
-  // before each mutation keeps a non-admin from stumbling into these actions
-  // through the UI; it is not a database-level security boundary.
+  // Enforced in the database: every admin procedure checks pricing.admins
+  // against the caller's Microsoft sign-in and refuses non-admins (see
+  // sql/fabric/02_procedures.sql). Hiding the tab and checking isAdminUser
+  // here only keeps non-admins from seeing actions that would be refused.
 
-  async function loadAdmins() {
-    const { data, error } = await supabase.from('admins').select('*').order('created_at');
-    if (error) throw error;
-    adminsList = data;
-  }
-  function computeIsAdmin() {
-    const email = String(currentUser?.userDetails || '').toLowerCase();
-    isAdminUser = !!email && adminsList.some(a => String(a.email || '').toLowerCase() === email);
+  function applyAdminState(res) {
+    adminsList = res.admins || [];
+    isAdminUser = !!res.is_admin;
     els.navAdminBtn.hidden = !isAdminUser;
   }
 
   async function refreshAdminView() {
     if (!isAdminUser) return;
     try {
-      const { data, error } = await supabase.from('resources').select('*').order('name');
-      if (error) throw error;
-      adminResources = data;
+      adminResources = await db.call('ListAllResources');
     } catch (err) { console.error(err); alert(`Could not load team members: ${err.message}`); }
     renderAdminResources();
     renderAdminRoles();
@@ -1439,7 +1353,7 @@
   // the app) and the Admin lists, then re-render so rate sliders, popovers, etc.
   // reflect the change immediately.
   async function afterResourceOrRoleChange() {
-    try { await loadResourcesAndRoles(); } catch (err) { console.error(err); }
+    try { await loadReferenceData(); } catch (err) { console.error(err); }
     await refreshAdminView();
     render();
   }
@@ -1517,8 +1431,7 @@
         is_pm: $('#rmIsPm', overlay).checked
       };
       try {
-        if (isNew) { const { error } = await supabase.from('resources').insert(payload); if (error) throw error; }
-        else { const { error } = await supabase.from('resources').update(payload).eq('id', resource.id); if (error) throw error; }
+        await db.call('SaveResource', { Payload: { id: isNew ? '' : String(resource.id), ...payload } });
         close();
         await afterResourceOrRoleChange();
       } catch (err) { console.error(err); alert(`Could not save team member: ${err.message}`); }
@@ -1530,8 +1443,7 @@
     const next = !resource.active;
     if (!next && !confirm(`Deactivate ${resource.name}? They will no longer be selectable for new scenarios.`)) return;
     try {
-      const { error } = await supabase.from('resources').update({ active: next }).eq('id', resource.id);
-      if (error) throw error;
+      await db.call('SetResourceActive', { ResourceId: resource.id, Active: next });
       await afterResourceOrRoleChange();
     } catch (err) { console.error(err); alert(`Could not update team member: ${err.message}`); }
   }
@@ -1584,11 +1496,8 @@
       if (min > max) { alert('Minimum bill rate cannot exceed maximum bill rate.'); return; }
       const payload = { name, cost_rate: cost, minimum_rate: min, default_rate: def, maximum_rate: max, sort_order: Number($('#rlSort', overlay).value || 0) };
       try {
-        if (isNew) {
-          const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `tier-${Date.now()}`;
-          const { error } = await supabase.from('roles').insert({ id, ...payload }); if (error) throw error;
-        }
-        else { const { error } = await supabase.from('roles').update(payload).eq('id', role.id); if (error) throw error; }
+        const id = isNew ? (name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `tier-${Date.now()}`) : role.id;
+        await db.call('SaveRole', { Payload: { id, is_new: isNew, ...payload } });
         close();
         await afterResourceOrRoleChange();
       } catch (err) { console.error(err); alert(`Could not save role: ${err.message}`); }
@@ -1599,10 +1508,9 @@
     if (!isAdminUser) return;
     if (!confirm(`Delete tier "${role.name}"? This can't be undone. Team members using this tier should be reassigned first.`)) return;
     try {
-      const { error } = await supabase.from('roles').delete().eq('id', role.id);
-      if (error) throw error;
+      await db.call('DeleteRole', { RoleId: role.id });
       await afterResourceOrRoleChange();
-    } catch (err) { console.error(err); alert(`Could not delete role: ${err.message}. It may still be assigned to a team member.`); }
+    } catch (err) { console.error(err); alert(`Could not delete role: ${err.message}`); }
   }
 
   function renderAdminAdmins() {
@@ -1615,10 +1523,9 @@
     const raw = els.newAdminEmail.value.trim().toLowerCase();
     if (!raw || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) { alert('Enter a valid email address.'); return; }
     try {
-      const { error } = await supabase.from('admins').insert({ email: raw });
-      if (error) throw error;
+      applyAdminState(await db.call('AddAdmin', { Email: raw }));
       els.newAdminEmail.value = '';
-      await loadAdmins(); computeIsAdmin(); renderAdminAdmins();
+      renderAdminAdmins();
     } catch (err) { console.error(err); alert(`Could not add admin: ${err.message}`); }
   }
 
@@ -1627,9 +1534,8 @@
     if (adminsList.length <= 1) { alert('At least one admin must remain.'); return; }
     if (!confirm(`Remove admin access for ${email}?`)) return;
     try {
-      const { error } = await supabase.from('admins').delete().eq('email', email);
-      if (error) throw error;
-      await loadAdmins(); computeIsAdmin(); renderAdminAdmins();
+      applyAdminState(await db.call('RemoveAdmin', { Email: email }));
+      renderAdminAdmins();
       if (!isAdminUser) showView('overview');
     } catch (err) { console.error(err); alert(`Could not remove admin: ${err.message}`); }
   }
@@ -1655,10 +1561,7 @@
   async function enterApp(principal) {
     currentUser = principal || null;
     els.sideUserEmail.textContent = principal?.userDetails || '';
-    await loadResourcesAndRoles();
-    await loadClients();
-    try { await loadAdmins(); } catch (err) { console.error('Failed to load admin list', err); adminsList = []; }
-    computeIsAdmin();
+    await loadReferenceData();
     project = createBlankProject();
     scenario = createBlankScenario();
     scenariosMeta = [];
@@ -1681,10 +1584,44 @@
     }
   }
 
+  // Two sign-ins happen here. Azure Static Web Apps signs the user in to the
+  // site (/.auth/me). The page then gets a token for the Fabric GraphQL API
+  // for the same Microsoft account. That second step is normally silent; if
+  // the browser blocks it (or consent is needed) the user clicks once.
   async function tryRestoreSession() {
     const principal = await fetchAuthUser();
-    if (principal) await enterApp(principal);
-    else window.location.href = '/login';
+    if (!principal) { window.location.href = '/login'; return; }
+    try {
+      if (await db.signInSilently(principal.userDetails)) await enterApp(principal);
+      else showConnectPrompt(principal);
+    } catch (err) {
+      console.error(err);
+      showStartupError(err);
+    }
+  }
+
+  function showConnectPrompt(principal) {
+    $('h1', els.unlockOverlay).textContent = 'Connect to pricing data';
+    $('p', els.unlockOverlay).textContent = `Signed in as ${principal.userDetails}. One more step: allow this page to reach the pricing database.`;
+    const btn = els.unlockBtn;
+    btn.textContent = 'Continue with Microsoft';
+    btn.removeAttribute('href');
+    btn.setAttribute('role', 'button');
+    btn.onclick = async (e) => {
+      e.preventDefault();
+      els.unlockMessage.textContent = '';
+      try {
+        await db.signInInteractive(principal.userDetails);
+        await enterApp(principal);
+      } catch (err) {
+        console.error(err);
+        showStartupError(err);
+      }
+    };
+  }
+
+  function showStartupError(err) {
+    els.unlockMessage.textContent = `Could not load pricing data: ${err?.message || err}`;
   }
 
   function newProject() {
@@ -1712,7 +1649,7 @@
   els.pickerOverlay.addEventListener('click', e => { if (e.target === els.pickerOverlay) els.pickerOverlay.classList.add('hidden'); });
   els.projectSearch.addEventListener('input', e => drawPickerList(e.target.value));
   $('#scenarioSwitcherBtn').addEventListener('click', openScenarioSwitcher);
-  $('#signOutBtn').addEventListener('click', () => { if (!confirmDiscardIfDirty()) return; window.location.href = '/.auth/logout?post_logout_redirect_uri=/'; });
+  $('#signOutBtn').addEventListener('click', () => { if (!confirmDiscardIfDirty()) return; db.signOut(); window.location.href = '/.auth/logout?post_logout_redirect_uri=/'; });
 
   // setup fields
   els.projectName.addEventListener('input', e => { project.name = e.target.value; changed(); renderContext(); });

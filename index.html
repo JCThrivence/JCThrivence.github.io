@@ -26,7 +26,7 @@
       <p>You should be redirected to Microsoft sign-in automatically. If not:</p>
       <a class="btn primary unlock-btn" id="unlockBtn" href="/login">Sign in with Microsoft</a>
       <div id="unlockMessage" class="unlock-message"></div>
-      <small>Data is stored in Thrivence's Supabase project, not in this page or this browser.</small>
+      <small>Data is stored in Thrivence's SQL database in Microsoft Fabric, not in this page or this browser.</small>
     </div>
   </div>
 
@@ -503,14 +503,15 @@
     "roles": [],
     "resources": [],
     "marginTargets": { "minimum": 40, "target": 50, "excellent": 55 },
-    "security": { "mode": "supabase", "costRatesEmbedded": false }
+    "security": { "mode": "fabric", "costRatesEmbedded": false }
   }
   </script>
 
   <section id="reportView" class="report-view" aria-hidden="true"></section>
 
+  <script src="vendor/msal-browser-4.30.0.min.js"></script>
   <script src="config.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="db.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
